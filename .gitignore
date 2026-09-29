@@ -1,0 +1,22 @@
+# Node
+node_modules/
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+
+# Logs & temp
+*.log
+npm-debug.log*
+tmp/
+temp/
+
+# Editors & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local env & DSH profile artifacts
+.env
+.env.*
+*.local

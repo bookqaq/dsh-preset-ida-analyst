@@ -1,0 +1,24 @@
+{
+  "name": "@bookqaq/dsh-ida-analyst-preset",
+  "version": "1.0.0",
+  "private": false,
+  "description": "IDA Pro analyst agent preset: a persona, a confined tool surface and context management for reverse engineering an IDA database through the ida-pro MCP server.",
+  "type": "module",
+  "exports": {
+    "./scope": "./scope.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/scope.test.mjs",
+    "preflight": "node test/preflight.mjs"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "scope.mjs",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
