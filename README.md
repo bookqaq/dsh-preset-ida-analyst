@@ -1,9 +1,7 @@
-# IDA 逆向分析专家 —— DSH Agent 预设
+# dsh-preset-ida-analyst
 
 一个专注于「用 IDA Pro MCP 分析 IDA 数据库」的 [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) Agent 预设（bundle 形式）。
 选中该预设的新会话，身份、工具面、上下文管理都被收敛到「逆向分析师」这一件事上：只读 IDA 数据库，不读工作区，不跑 shell，不上网。
-
-> 作者：bookqaq
 
 | 项 | 值 |
 |---|---|
