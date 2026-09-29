@@ -1,6 +1,6 @@
 {
   "name": "@bookqaq/dsh-ida-analyst-preset",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "private": false,
   "description": "IDA Pro analyst agent preset: a persona, a confined tool surface and context management for reverse engineering an IDA database through the ida-pro MCP server.",
   "type": "module",
