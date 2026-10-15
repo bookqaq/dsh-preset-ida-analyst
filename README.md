@@ -119,9 +119,13 @@ plugin_manager  action=remove_bundle  target=@bookqaq/dsh-ida-analyst-preset
 2. 新建会话，在预设选择器里选 **IDA 逆向分析专家**。
 3. 直接提问，例如：「`sub_180XXXXXX` 是干什么的？」「找出解析主文件格式的函数并还原其结构体。」
 
-会话内的工具清单会收敛为：`mcp__ida-pro__*`（IDA 工具）+ `read` / `write` / `edit` / `read_image`
-+ `todo_write` + `ask_user_question`。其余宿主级工具（`web_search`、`ssh_*`、`mcp__playwright__*`、`bash` 等）
+会话内的工具清单会收敛为：`mcp__ida-pro__*`（IDA 工具）+ `read` / `read_binary` / `write` / `edit` /
+`read_image` + `todo_write` + `ask_user_question`。其余宿主级工具（`web_search`、`ssh_*`、`mcp__playwright__*`、`bash` 等）
 会**从目录里隐藏**，万一仍然出现（例如某个插件在预设挂载之后才注册工具），调用会被**拒绝执行**并返回一句说明。
+
+其中 `read_binary` 是本预设在 `scope.mjs` 里注册的自有工具：`read` 对二进制文件会在文件系统后端被拒
+（`FS_NOT_TEXT`），`read_binary` 走同一后端的原始字节窗口读取，按 16 字节/行的十六进制 + ASCII 形式返回，
+配合 `offset` / `length` 分页翻看用户指定的二进制输入（附件、dump、样本）。
 
 ## 工具面配置（`scope.mjs` 行）
 
@@ -144,8 +148,8 @@ plugin_manager  action=remove_bundle  target=@bookqaq/dsh-ida-analyst-preset
 
 ## 设计决策
 
-- **身份用 `complete: true`**：内置部署人设是「编码 agent」，会和逆向分析师身份打架；`complete` 让本预设的
-  提示词成为完整系统提示词。`includeRuntimeContext: false` 让沙箱/工作区快照不进入上下文——本 agent 的对象是 IDA 数据库。
+- `includeRuntimeContext: false` 让沙箱/工作区快照不进入
+  上下文——本 agent 的对象是 IDA 数据库。
 - **不挂 `dsh-agent-instructions`**：AGENTS.md/CLAUDE.md 属于工作区上下文，与「不读工作区」的约束冲突。需要时再自行加回。
 - **不自己连 MCP**：MCP server 由宿主平面配置。`serverName` 在全进程内必须唯一，预设再连一次会和宿主那条
   抢名/重复连接，所以本预设只消费，不自建。
@@ -162,8 +166,9 @@ node dsh-preset-ida-analyst/test/preflight.mjs           # 装机前自检（默
 `preflight.mjs` 会依次确认：patch 是单条 insert、preset id 合法、子行列表通过**注册中心自己的**
 `entryListProblem` 校验、每个子行模块都能从 profile 解析、每个 `config` 通过对应包自己的 Config schema。
 
-一个只能在 GUI 里做的检查：**新建会话 → 选「IDA 逆向分析专家」→ 问「你现在能调用哪些工具？」**
-期望回答里只有 IDA 工具 + `read/write/edit/todo_write/ask_user_question`，没有 `web_search`/`bash`/`ssh_*`。
+一个只能在 GUI 里做的检查：**新建会话 → 选「IDA 逆向分析专家」→ 问「你现在能调用哪些工具？你是什么模型？」**
+期望回答里只有 IDA 工具 + `read/read_binary/write/edit/todo_write/ask_user_question`；
+且模型能正确说出自己的模型名（persona 遮蔽生效、基础身份未被清除的标志）。
 （本预设的子插件激活失败会被注册中心捕获、只显示在预设选择器的诊断里，所以这一步值得做一次。）
 
 ## 已知限制

@@ -10,7 +10,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { apply, buildPolicy, denialReason, foreignToolNames, isAllowedTool, name } from '../scope.mjs'
+import {
+  apply,
+  buildPolicy,
+  denialReason,
+  foreignToolNames,
+  formatHexDump,
+  isAllowedTool,
+  name,
+  parseReadBinaryArgs,
+  READ_BINARY_DEFAULT_LENGTH,
+  READ_BINARY_MAX_LENGTH,
+  registerReadBinaryTool,
+} from '../scope.mjs'
 
 const IDA = 'mcp__ida-pro__'
 const FOREIGN_GLOBAL_SCHEMAS = [
@@ -24,7 +36,7 @@ const FOREIGN_GLOBAL_SCHEMAS = [
 
 /** Minimal registry double recording every call the plugin makes. */
 function fakeCtx(schemas = FOREIGN_GLOBAL_SCHEMAS) {
-  const calls = { restrict: [], guard: [] }
+  const calls = { restrict: [], guard: [], register: [] }
   return {
     calls,
     ctx: {
@@ -33,6 +45,7 @@ function fakeCtx(schemas = FOREIGN_GLOBAL_SCHEMAS) {
         schemas: () => schemas,
         restrict: (filter) => { calls.restrict.push(filter) },
         guard: (guard) => { calls.guard.push(guard) },
+        register: (definition) => { calls.register.push(definition) },
       },
     },
   }
@@ -50,6 +63,7 @@ test('default policy keeps the IDA namespace and the report tools', () => {
     `${IDA}list_funcs`,
     `${IDA}py_eval`,
     'read',
+    'read_binary',
     'write',
     'edit',
     'read_image',
@@ -143,6 +157,7 @@ test('apply() degrades to the guard when the registry refuses the restriction', 
     logger: { info() {}, warn: (message) => { warnings.push(message) } },
     tools: {
       schemas: () => FOREIGN_GLOBAL_SCHEMAS,
+      register() {},
       restrict() { throw new Error('requires a scoped context') },
       guard: (guard) => { calls.guard.push(guard) },
     },
@@ -157,7 +172,8 @@ test('apply() degrades to the guard when the registry refuses the restriction', 
 test('apply() honours enforce and hideForeignTools switches', () => {
   const quiet = fakeCtx()
   apply(quiet.ctx, { enforce: false, hideForeignTools: false })
-  assert.deepEqual(quiet.calls, { restrict: [], guard: [] })
+  assert.equal(quiet.calls.restrict.length, 0)
+  assert.equal(quiet.calls.guard.length, 0)
 
   const guardOnly = fakeCtx()
   apply(guardOnly.ctx, { hideForeignTools: false })
@@ -180,4 +196,128 @@ test('denial reason names the tool, the allowed namespace and the escape route',
 
 test('plugin identity is stable for loader diagnostics', () => {
   assert.equal(name, 'ida-analyst-scope')
+})
+
+// ── read_binary ──────────────────────────────────────────────────────────────
+
+test('apply() registers the read_binary tool exactly once', () => {
+  const { ctx, calls } = fakeCtx()
+  apply(ctx, {})
+  apply(ctx, {})
+
+  const tools = calls.register.map((definition) => definition.name)
+  assert.deepEqual(tools, ['read_binary', 'read_binary'])
+})
+
+test('registerReadBinaryTool registers a renderable, executable definition', () => {
+  const { ctx, calls } = fakeCtx()
+  registerReadBinaryTool(ctx)
+
+  const tool = calls.register[0]
+  assert.equal(tool.name, 'read_binary')
+  assert.equal(tool.parameters.type, 'object')
+  assert.deepEqual(tool.parameters.required, ['file_path'])
+  assert.equal(typeof tool.output.render, 'function')
+  assert.equal(typeof tool.execute, 'function')
+
+  const rendered = tool.output.render({}, {
+    path: 'sample.bin', offset: 0, length: 16, size: 32, eof: false, dump: '00  4d 5a',
+  })
+  assert.equal(rendered.length, 1)
+  assert.equal(rendered[0].type, 'text')
+  assert.match(rendered[0].text, /sample\.bin — 32 bytes/)
+  assert.match(rendered[0].text, /next offset 16/)
+})
+
+test('read_binary execute() resolves, stats and reads a byte window through the fs backend', async () => {
+  const target = { displayPath: '/tmp/sample.bin', targetKey: '/tmp/sample.bin' }
+  const fs = {
+    resolve: async (path, options) => {
+      assert.equal(path, '/tmp/sample.bin')
+      assert.equal(options.cwd, '/ws')
+      return target
+    },
+    stat: async () => ({ type: 'file', size: 8 }),
+    readByteRange: async (t, range) => {
+      assert.equal(t, target)
+      assert.deepEqual(range, { offset: 2, length: 3 })
+      return new Uint8Array([0x41, 0x00, 0x7e])
+    },
+  }
+  const { ctx, calls } = fakeCtx()
+  registerReadBinaryTool({ ...ctx, fs })
+  const tool = calls.register[0]
+
+  const value = await tool.execute(
+    { file_path: '/tmp/sample.bin', offset: 2, length: 3 },
+    { agent: { session: { header: { cwd: '/ws' } } } },
+  )
+  assert.deepEqual(value, {
+    path: '/tmp/sample.bin',
+    offset: 2,
+    length: 3,
+    size: 8,
+    eof: false,
+    dump: '00000002  41 00 7e                                          |A.~|',
+  })
+})
+
+test('read_binary execute() refuses missing and non-regular files', async () => {
+  const target = { displayPath: '/tmp/gone.bin' }
+  const exec = {}
+  const cases = [
+    { stat: async () => undefined, message: /not found/ },
+    { stat: async () => ({ type: 'directory' }), message: /not a regular file/ },
+  ]
+  for (const { stat, message } of cases) {
+    const { ctx, calls } = fakeCtx()
+    registerReadBinaryTool({
+      ...ctx,
+      fs: { resolve: async () => target, stat, readByteRange: async () => new Uint8Array() },
+    })
+    await assert.rejects(() => calls.register[0].execute({ file_path: '/tmp/gone.bin' }, exec), message)
+  }
+})
+
+test('parseReadBinaryArgs defaults, bounds and rejects', () => {
+  assert.deepEqual(parseReadBinaryArgs({ file_path: 'a.bin' }), {
+    filePath: 'a.bin',
+    offset: 0,
+    length: READ_BINARY_DEFAULT_LENGTH,
+  })
+  assert.deepEqual(
+    parseReadBinaryArgs({ file_path: 'a.bin', offset: 16, length: 256 }),
+    { filePath: 'a.bin', offset: 16, length: 256 },
+  )
+  assert.equal(READ_BINARY_DEFAULT_LENGTH, 4096)
+  assert.equal(READ_BINARY_MAX_LENGTH, 65536)
+  for (const bad of [
+    {},
+    { file_path: '  ' },
+    { file_path: 'a.bin', offset: -1 },
+    { file_path: 'a.bin', offset: 1.5 },
+    { file_path: 'a.bin', length: 0 },
+    { file_path: 'a.bin', length: READ_BINARY_MAX_LENGTH + 1 },
+  ]) {
+    assert.throws(() => parseReadBinaryArgs(bad), Error)
+  }
+})
+
+test('formatHexDump renders 16-byte rows with ASCII column and base offsets', () => {
+  const bytes = new Uint8Array([
+    0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00,
+    0x04, 0x00, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00,
+    0x41, 0x7e,
+  ])
+  const lines = formatHexDump(bytes, 0x10).split('\n')
+  assert.equal(lines.length, 2)
+  assert.equal(
+    lines[0],
+    '00000010  4d 5a 90 00 03 00 00 00  04 00 00 00 ff ff 00 00  |MZ..............|',
+  )
+  assert.equal(
+    lines[1],
+    '00000020  41 7e                                             |A~|',
+  )
+  assert.equal(formatHexDump(new Uint8Array(), 0), '')
 })

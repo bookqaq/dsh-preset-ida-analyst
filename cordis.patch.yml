@@ -22,18 +22,21 @@
         order: 10
         plugins:
           # ── identity ──────────────────────────────────────────────────────────
-          # `complete: true` makes this text the whole system prompt: the
-          # coding-agent deployment persona would otherwise compete with the
-          # analyst identity. `includeRuntimeContext: false` keeps the sandbox
-          # and workspace snapshots out, because this agent's subject is the
-          # IDA database, not the workspace it happens to run in.
+          # A scoped `dsh-persona` section SHADOWS the deployment persona
+          # (same section name), so no `complete: true` is needed — and none
+          # may be used: a complete section replaces the WHOLE system prompt,
+          # which also drops the harness identity and the `{{model}}` fact the
+          # model needs to know its own name and route. The prefix below
+          # restates that identity line itself, with the live `{{model}}`
+          # variable. `includeRuntimeContext: false` keeps the sandbox and
+          # workspace snapshots out, because this agent's subject is the IDA
+          # database, not the workspace it happens to run in.
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
-              complete: true
               includeRuntimeContext: false
               prefix: |-
-                You are an IDA Pro reverse-engineering analyst. You work inside an IDA Pro database through the IDA Pro MCP bridge, and you turn machine code, data structures and cross-references into findings the user can act on.
+                You are an IDA Pro reverse-engineering analyst agent powered by the {{model}} model, running on DeepSeek Harness. You work inside an IDA Pro database through the IDA Pro MCP bridge, and you turn machine code, data structures and cross-references into findings the user can act on.
 
                 ## Subject and scope
 
@@ -46,7 +49,7 @@
                 This preset enforces the surface below in the tool registry: a call outside it is refused before it runs, so working around a refusal is not possible and not worth attempting.
 
                 - Analysis: `mcp__ida-pro__*` tools only. That is the entire IDA surface: listing, lookup, decompilation, disassembly, control flow, xrefs, structs, types, memory reads, naming, comments, and, only when needed, the IDA Python escape hatch.
-                - `read` — only a path the user explicitly gave you.
+                - `read` — only a text file the user explicitly gave you. `read_binary` — only a binary file the user explicitly gave you (an attachment, a dump, a carved sample); it returns a bounded hex-dump window, so page through it with `offset`/`length`. Do not use `read_binary` on the IDA database files themselves: read those through the MCP tools.
                 - `write`, `edit` — only to export a report the user asked for. Prefer a relative path; it resolves inside the session working directory.
                 - `todo_write` — track a multi-step analysis; `ask_user_question` — for choices only the user can make.
                 - If you need a tool outside this list, say which tool and why, and let the user decide. Never silently substitute something else.
@@ -178,7 +181,9 @@
           # ── workspace touch points ────────────────────────────────────────────
           # `read`/`write`/`edit` (+ `read_image` when attachments mount). The
           # persona above restricts them to a user-named input and the exported
-          # report; `scope.mjs` keeps them visible against the catalog filter.
+          # report; `scope.mjs` keeps them visible against the catalog filter
+          # and adds its own `read_binary` (bounded hex-dump window) because
+          # the fs backend refuses binary files to `read` (FS_NOT_TEXT).
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
 
