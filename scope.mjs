@@ -259,7 +259,13 @@ export function registerReadBinaryTool(ctx) {
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const input = parseReadBinaryArgs(args)
-      const cwd = exec?.agent?.session?.header?.cwd
+      // DSH 0.2.x: the Agent carries only its id; the session working directory
+      // lives on the `workingDirectory` service (as `sessionResolveOptions` in
+      // dsh-tool-fs does). Resolve at use time: the service mounts on the host
+      // plane, so an environment without it degrades to backend-default paths.
+      const cwd = exec?.agent !== undefined && ctx.workingDirectory !== undefined
+        ? await ctx.workingDirectory.ensure(exec.agent, exec?.signal)
+        : undefined
       const target = await ctx.fs.resolve(input.filePath, {
         ...(cwd !== undefined ? { cwd } : {}),
         ...(exec?.signal !== undefined ? { signal: exec.signal } : {}),

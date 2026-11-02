@@ -245,12 +245,16 @@ test('read_binary execute() resolves, stats and reads a byte window through the 
     },
   }
   const { ctx, calls } = fakeCtx()
-  registerReadBinaryTool({ ...ctx, fs })
+  const workingDirectory = { ensure: async (agent, signal) => {
+    assert.equal(agent.id, 'session-1')
+    return '/ws'
+  } }
+  registerReadBinaryTool({ ...ctx, fs, workingDirectory })
   const tool = calls.register[0]
 
   const value = await tool.execute(
     { file_path: '/tmp/sample.bin', offset: 2, length: 3 },
-    { agent: { session: { header: { cwd: '/ws' } } } },
+    { agent: { id: 'session-1' }, signal: undefined },
   )
   assert.deepEqual(value, {
     path: '/tmp/sample.bin',
