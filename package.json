@@ -1,10 +1,13 @@
 {
   "name": "@bookqaq/dsh-ida-analyst-preset",
-  "version": "0.2.0",
+  "version": "0.4.1",
   "private": false,
-  "description": "IDA Pro analyst agent preset: a persona, a confined tool surface and context management for reverse engineering an IDA database through the ida-pro MCP server.",
+  "description": "IDA Pro analyst agent preset: a persona, a confined tool surface and context management for reverse engineering an IDA database through the IDA Assist MCP server, with a preset-scoped bridge connection, a Plugins-page settings form, and an open_in_ida launch tool.",
   "type": "module",
   "exports": {
+    ".": "./lib/index.js",
+    "./mcp": "./lib/mcp.mjs",
+    "./client": "./lib/client.js",
     "./scope": "./scope.mjs"
   },
   "scripts": {
@@ -14,11 +17,27 @@
   "files": [
     "cordis.patch.yml",
     "scope.mjs",
+    "lib/index.js",
+    "lib/mcp.mjs",
+    "lib/client.js",
+    "lib/launch.mjs",
     "README.md"
   ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-mcp-client": ">=0.2.1-0 <0.4.0",
+    "@deepseek-ai/schemastery": "^3.18.5"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
     }
   }
 }

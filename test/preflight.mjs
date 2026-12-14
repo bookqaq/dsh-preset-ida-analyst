@@ -42,10 +42,53 @@ function check(condition, message) {
   else failures.push(message)
 }
 
-/** Import one specifier as the profile resolves it. */
+/**
+ * Fallback anchors for packages the profile no longer links directly. A DSH
+ * upgrade can leave the profile's `node_modules` without the `@deepseek-ai`
+ * peers or `yaml`, so the running installation's own tree is tried next: the
+ * `DSH_INSTALL_DIR` override, the nvm layout beside `process.execPath`, and the
+ * real target of the `dsh` executable on PATH.
+ */
+async function installationRoots() {
+  const roots = []
+  if (process.env.DSH_INSTALL_DIR) roots.push(process.env.DSH_INSTALL_DIR)
+  roots.push(join(dirname(process.execPath), '..', 'lib', 'node_modules', '@deepseek-ai', 'dsh'))
+  try {
+    const { execFile } = await import('node:child_process')
+    const which = await new Promise((resolvePromise) => {
+      execFile('bash', ['-c', 'command -v dsh'], (error, stdout) => resolvePromise(error ? '' : stdout.trim()))
+    })
+    if (which) {
+      const { realpathSync, readFileSync } = await import('node:fs')
+      const bin = realpathSync(which)
+      // The npm launcher shim rewrote its $basedir line at install time, so the
+      // real install dir is one level above the resolved `lib/bin.js` — or read
+      // it back out of the shim when the layout differs.
+      roots.push(dirname(dirname(bin)))
+      const shim = readFileSync(bin, 'utf8').match(/basedir=(.+)$/m)
+      if (shim) roots.push(join(shim[1].trim(), '..', '@deepseek-ai', 'dsh'))
+    }
+  } catch {
+    // PATH lookup is best effort only
+  }
+  return roots.filter((root, index) => roots.indexOf(root) === index)
+}
+
+const installRoots = await installationRoots()
+
+/** Import one specifier as the profile resolves it, else as the installation does. */
 async function importFrom(specifier) {
-  const resolved = requireFromProfile.resolve(specifier)
-  return { module: await import(pathToFileURL(resolved).href), resolved }
+  const resolvers = [requireFromProfile, ...installRoots.map((root) => createRequire(join(root, 'noop.js')))]
+  let lastError
+  for (const resolver of resolvers) {
+    try {
+      const resolved = resolver.resolve(specifier)
+      return { module: await import(pathToFileURL(resolved).href), resolved }
+    } catch (error) {
+      lastError = error
+    }
+  }
+  throw lastError ?? new Error(`cannot resolve ${specifier}`)
 }
 
 // ── dependencies ────────────────────────────────────────────────────────────
@@ -100,10 +143,13 @@ const patch = YAML.parse(readFileSync(join(bundleDir, 'cordis.patch.yml'), 'utf8
 check(Array.isArray(patch) && patch.length === 1, 'patch is a one-entry list')
 
 const layer = patch[0]
-check(Array.isArray(layer?.insert) && layer.insert.length === 1, 'patch inserts exactly one row')
+check(Array.isArray(layer?.insert) && layer.insert.length === 2, 'patch inserts exactly two rows (loader + preset)')
 
-const row = layer?.insert?.[0]
-check(row?.name === '@deepseek-ai/dsh-agent-preset', `inserted row declares @deepseek-ai/dsh-agent-preset (got ${String(row?.name)})`)
+const loaderRow = layer?.insert?.find(row => row?.name === '@bookqaq/dsh-ida-analyst-preset')
+check(loaderRow?.id === 'ida-analyst-loader', `loader row id is ida-analyst-loader (got ${String(loaderRow?.id)})`)
+
+const row = layer?.insert?.find(row => row?.name === '@deepseek-ai/dsh-agent-preset')
+check(row !== undefined, 'patch inserts the preset declaration')
 check(typeof row?.id === 'string' && row.id.length > 0, 'inserted row has a Loader id')
 
 const config = row?.config
@@ -128,8 +174,12 @@ function flatten(rows, at = '') {
   return flat
 }
 
+// ── 3. every named module loads and its config validates ────────────────────
+
 let scopeRow
-for (const { label, child } of flatten(config?.plugins)) {
+// The loader row first (it owns the settings and the service), then every row
+// mounted inside the preset — including the preset-scoped MCP wrapper.
+for (const { label, child } of [{ label: loaderRow?.id ?? 'loader', child: loaderRow }, ...flatten(config?.plugins)]) {
   const moduleName = child?.name
   if (typeof moduleName !== 'string' || moduleName.length === 0) {
     failures.push(`child ${label} names no module`)
@@ -152,7 +202,7 @@ for (const { label, child } of flatten(config?.plugins)) {
     failures.push(`child ${label}: ${moduleName} does not resolve — ${String(error?.message ?? error)}`)
     continue
   }
-  if (moduleName.includes('ida-analyst')) scopeRow = { label, plugin, config: child.config }
+  if (moduleName === '@bookqaq/dsh-ida-analyst-preset/scope') scopeRow = { label, plugin, config: child.config }
   const schema = plugin?.default?.Config ?? plugin?.Config
   if (schema === undefined || child.config === undefined) continue
   try {

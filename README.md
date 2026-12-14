@@ -1,75 +1,51 @@
 # dsh-preset-ida-analyst
 
-一个专注于「用 IDA Pro MCP 分析 IDA 数据库」的 [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) Agent 预设（bundle 形式）。
+一个专注于「用 Hex-Rays IDA Assist MCP 分析 IDA 数据库」的 [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) Agent 预设（bundle 形式）。
 选中该预设的新会话，身份、工具面、上下文管理都被收敛到「逆向分析师」这一件事上：只读 IDA 数据库，不读工作区，不跑 shell，不上网。
+
+预设**自带 MCP 连接**：`ida-assist` stdio 桥挂在预设自己的作用域里，`mcp__ida-assist__*` 工具只在本预设的会话出现，其他预设不可见，也无需任何手工 MCP 配置；桥的启动命令与 IDA 可执行文件在 **Plugins 页本插件的设置区**配置，保存即原地重连。
 
 | 项 | 值 |
 |---|---|
 | 预设 id | `ida-analyst` |
 | 显示名 | IDA 逆向分析专家 |
 | 花名册顺序 | `order: 10`（排在内置 standard/ptc/minimal/cordis 之后） |
-| 依赖的 MCP 服务 | 宿主平面已配置的 `ida-pro` MCP server（工具名形如 `mcp__ida-pro__*`） |
+| MCP 服务 | 预设内自建 `ida-assist` 连接（IDA Assist 的 stdio 桥，工具名形如 `mcp__ida-assist__*`，仅本预设可见） |
+| 设置入口 | Plugins 页 → 本插件详情 → 设置（桥启动命令 / IDA 可执行文件） |
 
 ## 目录结构
 
 ```
 dsh-preset-ida-analyst/
-├── package.json          # bundle 清单：dsh.bundle.patch 指向本目录的 patch
-├── cordis.patch.yml      # 唯一的 insert 行：preset 声明 + 全部子插件
-├── scope.mjs             # 本预设唯一的自定义代码：工具面收敛（restrict + guard）
-├── test/scope.test.mjs   # 单元测试：白名单/黑名单/降级/校验，纯逻辑，无运行时依赖
-├── test/preflight.mjs    # 装机前自检：patch 结构 + 子行模块解析 + 各包 Config schema 校验
+├── package.json          # bundle 清单：patch 指向 cordis.patch.yml；dsh.client 声明浏览器半体
+├── cordis.patch.yml      # 两条 insert：loader 根行（设置+服务）+ preset 声明（含 MCP wrapper 子行）
+├── lib/index.js          # 根行：launchCommand/idaCommand 设置（volatile）+ idaAnalystLoader 服务
+├── lib/mcp.mjs           # 预设内 MCP wrapper：动态挂载 dsh-mcp-client，设置变化原地重启连接
+├── lib/client.js         # 浏览器半体：Plugins 页设置区（两个命令字段 + zh/en 文案）
+├── lib/launch.mjs        # 启动命令行 tokenizer/parse（纯函数，可单测）
+├── scope.mjs             # 工具面收敛（restrict + guard）+ 自有工具 read_binary / open_in_ida
+├── test/scope.test.mjs   # 单元测试：策略/白名单/命令解析/IDA 发现/工具，纯逻辑，无运行时依赖
+├── test/preflight.mjs    # 装机前自检：patch 结构 + 各行模块解析 + Config schema 校验
 └── README.md
 ```
 
-## 依赖：IDA Pro MCP 插件的安装与连接
+## 依赖：IDA 侧安装 Assist
 
-本预设的会话通过 [ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp) 与 IDA Pro 通信。
-在启动会话之前，先完成下面两步。
+要求：**IDA Pro 9.4 / 9.5**（本方案在 9.5 上验证）。Assist 是原生插件，不需要 `idapyswitch`/Python 3.11 那套准备。
 
-### 1. IDA 侧：安装 ida-pro-mcp 插件
-
-要求：IDA Pro 8.3+（推荐 9.x，不支持 IDA Free），且 IDA 使用的 Python 为 **Python 3.11+**。
-
-1. **切换 IDA 的 Python 到 3.11**：用 IDA 自带的 `idapyswitch` 指向你的 Python 3.11 解释器，确保
-   IDAPython 运行在 3.11 上：
+1. 从 My Hex-Rays 门户（或 IDA 插件仓库）获取 Assist 归档，把 `plugins/assist/` 解压到 IDA 用户目录：
+   - macOS / Linux：`~/.idapro/plugins/assist`
+   - Windows：`%APPDATA%\Hex-Rays\IDA Pro\plugins\assist`
+2. 重启 IDA 并打开一个数据库；Assist 面板默认打开（`Ctrl+Shift+K` 或 View → Assist）。
+3. 排障用插件自带 CLI：
 
    ```bash
-   # 路径以本机 IDA 安装位置为准
-   /Applications/IDA\ Professional\ 9.x.app/Contents/MacOS/idapyswitch --force-path "$(which python3.11)"
+   ~/.idapro/plugins/assist/bin/assist --diagnose
+   # conclusion 一行应为 "assist-mcp network endpoint ... [running]"
+   # 若提示 "Mesh MCP has no initialized endpoint; open Assist in IDA first"，先开 IDA
    ```
 
-   Windows / Linux 下同理（`idapyswitch.exe` / `idapyswitch`，`--force-path` 指向 python3.11 可执行文件）。
-
-2. **安装 ida-pro-mcp 并注册 IDA 插件**：
-
-   ```bash
-   python3.11 -m pip install --upgrade ida-pro-mcp
-   ida-pro-mcp --install
-   ```
-
-   `--install` 会把插件复制/链接进 IDA 的 plugins 目录。**安装后完整重启 IDA**。
-
-3. **验证**：在 IDA 中打开任意数据库后，插件会启动本地 MCP server，默认监听
-   `http://127.0.0.1:13337/mcp`。菜单/输出窗口中能看到 `MCP Server` 已启动即可。
-
-### 2. DSH 侧：以 streamable-http 接入 `/mcp` 端点
-
-在 DSH 宿主平面的 MCP 配置（Settings → MCP，或对应的 profile 配置文件）中，添加一个名为
-`ida-pro` 的 server，传输方式选 **streamable-http**，URL 指向插件暴露的端点：
-
-| 字段 | 值 |
-|---|---|
-| server 名 | `ida-pro`（本预设按这个名字消费工具，请保持一致） |
-| transport | `streamable-http` |
-| URL | `http://127.0.0.1:13337/mcp` |
-
-保存后 DSH 会自动连接；MCP Manager 面板里 `ida-pro` 变为在线（通常可见 30+ 个工具与若干 resource）
-即配置成功。
-
-> **兼容性计划**：目前本预设以 `ida-pro-mcp` 为标准实现；后续计划再兼容
-> [Hex-Rays 官方的 IDA MCP Server](https://github.com/HexRaysSA/ida-mcp)，届时工具面收敛规则
-> （`scope.mjs` 的 `serverName`/前缀白名单）会同步适配。
+**DSH 侧无需手工配置 MCP**：安装本 bundle 后，预设会自己拉起桥进程（默认命令 `<home>/.idapro/plugins/assist/bin/assist --mcp`，Windows 在设置区改成绝对路径）。
 
 ## 安装 / 升级 / 卸载
 
@@ -102,7 +78,10 @@ dsh plugin --profile web add /绝对路径/dsh-preset-ida-analyst
 
 - 本地安装会把本目录以 `link:` 依赖写进 profile（`$DSH_HOME/profiles/<profile>/package.json`），
   **因此本目录不能移动或删除**；要换位置，先 `remove_bundle` 再在新位置安装。
-- 改动 `cordis.patch.yml` / `scope.mjs` / `persona` 后，profile 的 HMR 会重新对账（无需重启 harness）；
+- 仓库里的 `node_modules/@deepseek-ai/*` 是指向 DSH 安装目录的符号链接（供本地解析 peer 依赖，
+  `schemastery` 与 `dsh-mcp-client`），随 DSH 升级可能需要重建。
+- 改动 `cordis.patch.yml` / `lib/*` / `scope.mjs` / persona 后，profile 的 HMR 会重新对账（无需重启 harness）；
+  **浏览器半体（`lib/client.js`）改动需要刷新页面**，若设置区未出现则重启 harness 一次。
   但**已经开始的会话保留创建时的插件版本**，验证新内容要新建会话。
 - 改完想发布：更新 `package.json` 的 `version`，然后 `npm publish --access public`（scoped 包默认私有，需加该参数）。
 
@@ -112,69 +91,115 @@ dsh plugin --profile web add /绝对路径/dsh-preset-ida-analyst
 plugin_manager  action=remove_bundle  target=@bookqaq/dsh-ida-analyst-preset
 ```
 
+## 设置界面（Plugins 页）
+
+Plugins → 本插件详情页，设置区（默认折叠）有两个字段，**保存即生效**（volatile 写入，桥连接原地重启，无需重启会话）：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| 桥启动命令 | `<home>/.idapro/plugins/assist/bin/assist --mcp` | 启动 IDA Assist MCP 桥的完整命令行（可执行文件 + 参数，空格分隔，含空格的参数加引号；支持 `~` 前缀）。远程/VM 场景可加 `--connect host:port`（还需 `ASSIST_MCP_CONNECTION_CODE` 环境变量） |
+| IDA 可执行文件 | `auto` | `open_in_ida` 拉起 IDA 用的二进制绝对路径；`auto` = 自动发现：`/Applications` 与 `~/Applications` 下最新版 `IDA (Professional) x.y.app`（Free/Demo 除外），Linux 常见安装位；Windows 必须显式填写 |
+
+连接行为：
+
+- **首次连接批准**：IDA 的 Assist 会在设置里要求批准该 MCP 客户端（Assist settings → MCP clients），批准后工具才可用。
+- **权限组**：每个工具调用还受 IDA 端权限门控（Settings → Permissions → Assist，On / Ask / Off）。会话中模型遇到权限/批准类错误属预期行为，它会提示你去 IDA 里处理。
+- **IDA 未开时**：桥进程自愈等待（Assist 设计为「IDA 起来后自动接上」）；若长时间未开导致重连预算（默认 100 次、≤10s 间隔）耗尽，在设置区重新保存一次即重连。
+- **作用域**：`mcp__ida-assist__*` 只注册进本预设。若你以前手工建过名为 `ida-assist` 的宿主级 MCP 连接，请禁用/删除，否则本预设会话会看到两份工具（互不冲突但重复）。
+- **官方连接器插件（DSH ≥ 0.3.0，Plugins 页 Experimental → Connectors）**：该页签管理的是宿主平面的 MCP 连接（`@deepseek-ai/dsh-mcp-manager/server` 行与官方连接器），**不感知、也不会接管**本插件挂在预设作用域里的 `ida-assist` 桥——这是官方文档明确的行为（预设自持连接不在 manager 治理范围）。两者可以共存；唯一要注意的是**不要**在 Connectors 的「自定义 MCP 服务器」里新建名为 `ida-assist` 的条目：那会在宿主平面再注册一套同名 `mcp__ida-assist__*` 工具，与本预设的连接重名（0.3.0 起 dsh-mcp-client 按作用域校验 `serverName`，重名会在宿主平面与预设平面各挂一份，工具列表出现两份）。
+
 ## 使用
 
-1. 确认上面的「IDA 侧安装」与「DSH 侧接入」都已完成，且 IDA Pro 里已打开一个数据库
-   （MCP Manager 面板可看到 `ida-pro` 在线）。
+1. 确认 IDA Pro 在运行且已打开数据库（或直接走下面的命令驱动流程）。
 2. 新建会话，在预设选择器里选 **IDA 逆向分析专家**。
 3. 直接提问，例如：「`sub_180XXXXXX` 是干什么的？」「找出解析主文件格式的函数并还原其结构体。」
 
-会话内的工具清单会收敛为：`mcp__ida-pro__*`（IDA 工具）+ `read` / `read_binary` / `write` / `edit` /
-`read_image` + `todo_write` + `ask_user_question`。其余宿主级工具（`web_search`、`ssh_*`、`mcp__playwright__*`、`bash` 等）
-会**从目录里隐藏**，万一仍然出现（例如某个插件在预设挂载之后才注册工具），调用会被**拒绝执行**并返回一句说明。
+### 命令驱动的完整流程：给路径 → 自己开 → 连续分析 → 有记录
 
-其中 `read_binary` 是本预设在 `scope.mjs` 里注册的自有工具：`read` 对二进制文件会在文件系统后端被拒
-（`FS_NOT_TEXT`），`read_binary` 走同一后端的原始字节窗口读取，按 16 字节/行的十六进制 + ASCII 形式返回，
-配合 `offset` / `length` 分页翻看用户指定的二进制输入（附件、dump、样本）。
+参考 [REA](https://github.com/morluto/rea)（Reverse Engineer Anything）验证过的「open → staged workflow → finding ledger」工作形式，用 IDA Assist 原语实现。预设提示词只描述工具能力、不规定流程，下面是推荐用法：
 
-## 工具面配置（`scope.mjs` 行）
+1. **开**：把目标文件路径（二进制或 `.i64`/`.idb`）丢给会话，模型调用 `open_in_ida`（本预设有工具）拉起本机 IDA 打开它；Assist Mesh 自动收录新实例，模型轮询 `list_databases` 直到新库出现（新文件首开可能有加载对话框，需在 GUI 点一次），再 `use_database` 固定。
+2. **连续**：模型用 `todo_write` 维护「问题 → 所需证据 → 状态」清单逐题推进；长分析由压缩链（`tool-result-pruner` + `compaction-basic` + `/compact`）兜住；跨会话恢复 = `open_in_ida` 重开同一库 + `recall` 读回知识 + 读台账。
+3. **有记录**（推荐做法：每个已证实结论落三处）：
+   - `remember` 写入 Assist 按二进制持久化的知识库（下次 `recall` 可读回）；
+   - `rename` / `set_function_prototype` / `add_comment` 写入 IDB，随库保存；
+   - 工作区台账 `analysis-<binary>.md`（可选，`write`/`edit` 维护）：目标、逐条结论+证据+置信度、未决问题、会话日志。
+
+与 REA 的差异：REA 不启动 IDA GUI（attached 绑已开库 / headless 开私有副本且不保存），记录靠 Evidence 台账；ida-assist 无 headless（Qt 面板插件），故本预设改由 `open_in_ida` 拉起 GUI + Mesh 收录，记录改用 Assist 知识库 + IDB 标注 + 工作区台账——持久性更强（直接落在用户数据库与知识库里）。
+
+### 会话工具面
+
+`mcp__ida-assist__*`（IDA Assist 工具，默认**整命名空间放行**，含 `python`/`execute_command` 等宿主面工具——安全边界是 IDA 端权限卡）+ `open_in_ida` + `read` / `read_binary` / `write` / `edit` / `read_image` + `todo_write` + `ask_user_question`。其余宿主级工具（`web_search`、`ssh_*`、`mcp__playwright__*`、`bash` 等）会**从目录里隐藏**，万一仍然出现（例如某个插件在预设挂载之后才注册工具），调用会被**拒绝执行**并返回一句说明。
+
+其中 `read_binary` 是 `scope.mjs` 注册的自有工具（`read` 对二进制文件会被文件系统后端拒绝 `FS_NOT_TEXT`；按 16 字节/行十六进制 + ASCII 返回，配合 `offset`/`length` 翻页）；`open_in_ida` 同为自有工具（只以用户点名的文件为参数拉起配置好的 IDA，不经 shell、不收任意参数）。
+
+## 工具面配置（`ida-scope` 行）
 
 ```yaml
 - id: ida-scope
   name: '@bookqaq/dsh-ida-analyst-preset/scope'
   config:
-    serverName: ida-pro            # 允许 mcp__ida-pro__*；改这里可换 MCP server 名
-    enforce: true                  # 调度期守卫：非白名单调用直接拒绝
-    hideForeignTools: true         # 目录期收敛：把外来全局工具从本预设目录中摘掉
-    allowedTools: []               # 追加放行的精确工具名，如 [web_search]
-    allowedToolPrefixes: []        # 追加放行的前缀，如 ['mcp__playwright__']
+    serverName: ida-assist           # 允许 mcp__ida-assist__*；与 wrapper 行保持一致
+    idaCommand: auto                 # open_in_ida 的后备 IDA 路径（有根行设置时以设置为准）
+    enforce: true                    # 调度期守卫：非白名单调用直接拒绝
+    hideForeignTools: true           # 目录期收敛：把外来全局工具从本预设目录中摘掉
+    allowedTools: []                 # 追加放行的精确工具名（优先级最高）
+    allowedToolPrefixes: []          # 追加放行的前缀，如 ['mcp__ida-pro__']（遗留 ida-pro-mcp）
+    deniedTools: []                  # 命名空间内拒绝的裸名清单；默认空 = 整命名空间放行
 ```
 
-原理：`ctx.tools.restrict({ deny })` 只能按**精确名**过滤且遇到未知名会抛错，所以黑名单在挂载时由
-`ctx.tools.schemas()`（全局视图）动态算出，而不是写死；`ctx.tools.guard()` 是不可逆的调度期判据，
-兜住「挂载之后才注册」的工具。两者都注册在本预设的作用域上，只影响本预设的会话，且不碰本预设自己注册的工具。
+判定优先级：`allowedTools` 精确名 > `deniedTools`（对允许前缀下的裸名生效） > 前缀放行 > 拒绝。
 
-`enforce: false` 只保留提示词约束（目录仍然收敛）；`hideForeignTools: false` 只保留守卫。
+默认 `deniedTools` 为空：宿主面工具交给 IDA Assist 的权限卡按调用门控。若希望预设自己在注册表层也拒绝它们：
+
+```yaml
+    deniedTools: [python, execute_command, read_file, list_dir, find_files,
+                  search_files, write_file, edit_file, create_directory,
+                  move_path, delete_path, mesh_script_fanout]
+```
+
+原理：`ctx.tools.restrict({ deny })` 只能按**精确名**过滤且遇到未知名会抛错，黑名单在挂载时由
+`ctx.tools.schemas()`（全局视图）动态算出；`ctx.tools.guard()` 是不可逆的调度期判据，兜住「挂载之后才注册」的工具。
+两者都注册在本预设作用域上，只影响本预设会话，且不碰本预设自己注册的工具。
+
+MCP 连接行为（超时/重连）在 wrapper 行（`ida-assist-mcp`）配置：`toolCallTimeoutMs`（默认 120000）、
+`reconnect.initialDelayMs/maxDelayMs/maxAttempts`（默认 1000/10000/100）、`failOnStartupError`（默认 false）。
 
 ## 设计决策
 
-- `includeRuntimeContext: false` 让沙箱/工作区快照不进入
-  上下文——本 agent 的对象是 IDA 数据库。
+- **自持 MCP 连接（playwright-loader 模式）**：连接由预设内的 wrapper 挂载 `@deepseek-ai/dsh-mcp-client` 建立，工具只进本预设作用域；命令是根行的 volatile 设置，Plugins 页保存 → wrapper dispose 旧连接、以新命令原地重启，工具名全程稳定。不自建第二条宿主级连接，也不与宿主平面抢名。
+- `includeRuntimeContext: false` 让沙箱/工作区快照不进入上下文——本 agent 的对象是 IDA 数据库。
 - **不挂 `dsh-agent-instructions`**：AGENTS.md/CLAUDE.md 属于工作区上下文，与「不读工作区」的约束冲突。需要时再自行加回。
-- **不自己连 MCP**：MCP server 由宿主平面配置。`serverName` 在全进程内必须唯一，预设再连一次会和宿主那条
-  抢名/重复连接，所以本预设只消费，不自建。
-- **装了压缩链**：反编译结果很大，`tool-result-pruner`（8192/4096/1024）+ `compaction-basic` + `/compact` 让长分析不至于爆上下文。
+- **宿主面工具默认放行**：预设默认整命名空间放行，把这道安全边界交给 IDA Assist 的权限卡；需要注册表层硬拒绝时用 `deniedTools` 收紧。persona 把工作区文件限定在用户点名的输入与报告导出，并列出预设自有的 `read`/`read_binary`/`write`/`edit`。
+- **`open_in_ida` 只做最小动作**：解析+stat 用户点名文件、spawn 配置好的 IDA（argv 直传、detached、无 shell），不做等待/轮询——等待由模型用 `list_databases` 完成，符合「工具薄、决策在模型」的分层。spawn 的 `error` 事件（`ENOENT`/`EACCES`）会被等待并报成工具错误，不再出现「显示 launched 但其实没起来」。
+- **预设作用域里的可选服务走 registry 读取**：预设行看到的 `workingDirectory`、`idaAnalystLoader` 是 profile 级的**兄弟行**提供的，而 Cordis 的属性访问只沿祖先链解析，`ctx.workingDirectory` 会直接抛 `cannot get property "workingDirectory" without inject`。所以「有就用、没有就降级」的服务一律用 `ctx.get(name)` 惰性读取（`optionalService`），必需服务才写进 `inject`。
+- **装了压缩链**：反编译结果很大，`tool-result-pruner`（8192/4096/1024）+ `compaction-basic` + `/compact` 让长分析不至于爆上下文；IDA Assist 自带 `expand_tool_result` 可翻看被裁剪的大结果。
 - **不挂 skill / subagent / plan mode**：预设越窄越可控；需要时按 `packages.md` 增行即可。
 
 ## 验证
 
 ```bash
-node --test dsh-preset-ida-analyst/test/scope.test.mjs   # 工具面策略的单元测试
+node --test dsh-preset-ida-analyst/test/scope.test.mjs   # 策略/命令解析/IDA 发现/工具的单元测试
 node dsh-preset-ida-analyst/test/preflight.mjs           # 装机前自检（默认读 ~/.dsh/profiles/web）
 ```
 
-`preflight.mjs` 会依次确认：patch 是单条 insert、preset id 合法、子行列表通过**注册中心自己的**
-`entryListProblem` 校验、每个子行模块都能从 profile 解析、每个 `config` 通过对应包自己的 Config schema。
+`preflight.mjs` 会依次确认：patch 是单条 insert 含 loader + preset 两行、preset id 合法、子行列表通过**注册中心自己的** `entryListProblem` 校验、loader/wrapper/scope 各行模块能从 profile 解析、`config` 通过对应包自己的 Config schema。
 
-一个只能在 GUI 里做的检查：**新建会话 → 选「IDA 逆向分析专家」→ 问「你现在能调用哪些工具？你是什么模型？」**
-期望回答里只有 IDA 工具 + `read/read_binary/write/edit/todo_write/ask_user_question`；
-且模型能正确说出自己的模型名（persona 遮蔽生效、基础身份未被清除的标志）。
-（本预设的子插件激活失败会被注册中心捕获、只显示在预设选择器的诊断里，所以这一步值得做一次。）
+GUI 检查（建议做一次）：
+
+1. Plugins 页本插件详情出现设置区，改桥命令保存后连接重启（改成坏路径 → 连接报错；改回 → 恢复）。
+2. 新建会话选预设，问「你能调用哪些工具」——期望只有 IDA Assist 工具 + `open_in_ida` + `read/read_binary/write/edit/todo_write/ask_user_question`，并能说出自己的模型名。
+3. 另开一个 standard 预设会话确认**看不到** `mcp__ida-assist__*`。
+4. 端到端：给一个样本路径 → `open_in_ida` → IDA 打开 → `list_databases` 出现新库 → `use_database` → 提问 → 检查 `remember`（重开会话 `recall` 读回）、IDB 标注、`analysis-<name>.md` 台账。
 
 ## 已知限制
 
-- 预设花名册与激活诊断在浏览器 Remote 之后，需要 Web GUI 的启动 token；命令行无法单独触发一次「用该预设的会话」。
-- `dsh-tool-fs` 的 `read_image` 只在 attachments 挂载时注册；白名单里留着它只是为了容错。
-- IDA 工具的**具体名字**随 ida-pro MCP server 版本变化，提示词里的工具表按当前版本的工具写成；
+- 桥要求 IDA 正在运行且至少打开一个数据库；IDA 未开时无 `mcp__ida-assist__*` 工具（persona 有指引文案），重连预算耗尽后保存一次设置即重连。
+- IDA Assist 的**具体工具名**随插件版本变化，且部分工具按连接条件注册（内存、Mesh、Z3）；persona 的工具表按
+  Assist 1.1 的 [Tool Catalog](https://docs.hex-rays.com/add-ons/assist/reference/tool-catalog) 写成，
   遇到 unknown tool 时模型被要求先看自己有哪些工具再改调用。
-- 尚未兼容 Hex-Rays 官方 [ida-mcp](https://github.com/HexRaysSA/ida-mcp)；支持在其路线图上（见上文「兼容性计划」）。
+- `open_in_ida` 在 Windows 上无自动发现（在设置区填绝对路径）；macOS 自动发现不识别非 `.app` 形态的自定义安装（同样用设置区覆盖）。
+- 多个 IDA 实例/数据库同时打开时，Mesh 会把请求路由到当前选中的数据库；模型会先 `list_databases` + `use_database` 固定目标，但极端情况下仍以 IDA 里的 Linked 状态为准。
+- 浏览器半体（设置区）依赖 Plugins 页的 `plugins.bundle.config` 槽位与 `configForms` 服务（DSH 0.2.x web）；客户端改动需刷新页面。
+- 预设花名册与激活诊断在浏览器 Remote 之后，命令行无法单独触发一次「用该预设的会话」。
+- 遗留后端 [ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp) 不再是适配目标；如需并存，给 `ida-scope` 行加 `allowedToolPrefixes: ['mcp__ida-pro__']`，但 persona 工具表与其名字不匹配，不推荐。
