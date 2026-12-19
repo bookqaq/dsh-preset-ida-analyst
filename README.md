@@ -5,12 +5,15 @@
 
 预设**自带 MCP 连接**：`ida-assist` stdio 桥挂在预设自己的作用域里，`mcp__ida-assist__*` 工具只在本预设的会话出现，其他预设不可见，也无需任何手工 MCP 配置；桥的启动命令与 IDA 可执行文件在 **Plugins 页本插件的设置区**配置，保存即原地重连。
 
+主会话（其他预设）不直接看到 IDA 工具：插件自带 `ida-assist` **skill**（教主代理这是什么、何时用）与 `ida_task` **委派工具**（把一次分析派给 `ida-analyst` 预设的子代理），即 playwright-loader 的「按需加载」模式——IDA 工具面只在真正干活的孩子会话里展开，主会话的工具目录保持小巧。
+
 | 项 | 值 |
 |---|---|
 | 预设 id | `ida-analyst` |
 | 显示名 | IDA 逆向分析专家 |
 | 花名册顺序 | `order: 10`（排在内置 standard/ptc/minimal/cordis 之后） |
 | MCP 服务 | 预设内自建 `ida-assist` 连接（IDA Assist 的 stdio 桥，工具名形如 `mcp__ida-assist__*`，仅本预设可见） |
+| 主会话入口 | 自带 `ida-assist` skill + `ida_task` 委派工具（固定派发给本预设） |
 | 设置入口 | Plugins 页 → 本插件详情 → 设置（桥启动命令 / IDA 可执行文件） |
 
 ## 目录结构
@@ -18,13 +21,16 @@
 ```
 dsh-preset-ida-analyst/
 ├── package.json          # bundle 清单：patch 指向 cordis.patch.yml；dsh.client 声明浏览器半体
-├── cordis.patch.yml      # 两条 insert：loader 根行（设置+服务）+ preset 声明（含 MCP wrapper 子行）
-├── lib/index.js          # 根行：launchCommand/idaCommand 设置（volatile）+ idaAnalystLoader 服务
+├── cordis.patch.yml      # 三条 insert：loader 根行（设置+服务+skill）+ preset 声明（含 MCP wrapper 子行）+ ida_task 委派工具
+├── lib/index.js          # 根行：launchCommand/idaCommand 设置（volatile）+ idaAnalystLoader 服务 + 注册自带 skill
 ├── lib/mcp.mjs           # 预设内 MCP wrapper：动态挂载 dsh-mcp-client，设置变化原地重启连接
+├── lib/skill-provider.mjs # 自带 ida-assist skill 的 provider（ctx.skills.registerProvider，rank 600）
+├── skills/ida-assist/SKILL.md # 主会话侧 skill：说明 ida_task 委派用法
 ├── lib/client.js         # 浏览器半体：Plugins 页设置区（两个命令字段 + zh/en 文案）
 ├── lib/launch.mjs        # 启动命令行 tokenizer/parse（纯函数，可单测）
 ├── scope.mjs             # 工具面收敛（restrict + guard）+ 自有工具 read_binary / open_in_ida
 ├── test/scope.test.mjs   # 单元测试：策略/白名单/命令解析/IDA 发现/工具，纯逻辑，无运行时依赖
+├── test/skill.test.mjs   # 单元测试：skill frontmatter 解析 + 委派版内容断言，纯逻辑
 ├── test/preflight.mjs    # 装机前自检：patch 结构 + 各行模块解析 + Config schema 校验
 └── README.md
 ```
@@ -127,6 +133,22 @@ Plugins → 本插件详情页，设置区（默认折叠）有两个字段，**
 
 与 REA 的差异：REA 不启动 IDA GUI（attached 绑已开库 / headless 开私有副本且不保存），记录靠 Evidence 台账；ida-assist 无 headless（Qt 面板插件），故本预设改由 `open_in_ida` 拉起 GUI + Mesh 收录，记录改用 Assist 知识库 + IDB 标注 + 工作区台账——持久性更强（直接落在用户数据库与知识库里）。
 
+### 主会话委派：`ida-assist` skill + `ida_task`
+
+不选本预设的普通会话不会看到任何 IDA 工具；插件给主会话准备了两个入口（playwright-loader 同款模式）：
+
+- **自带 skill `ida-assist`**（`skills/ida-assist/SKILL.md`，由 `lib/skill-provider.mjs` 注册进 `ctx.skills`）：
+  出现在主会话的 skill 目录里，正文只教一件事——IDA 工具不在你的目录里，用 `ida_task` 把一次自包含的
+  分析任务派给 `ida-analyst` 预设的子代理：写明文件路径、目标、步骤、要回报的事实（地址/命名/字符串原样）、
+  约束（默认只读、改动要回报撤销路径、不要关 IDA）。IDA 在两次委派之间保持打开，后续委派很便宜；
+  子代理自己会用 `ask_user_question` 处理 Assist 首次批准之类的用户决策。
+- **委派工具 `ida_task`**（顶层 `ida-task` 行，`@deepseek-ai/dsh-tool-subagent`，`agentPreset: ida-analyst`
+  固定）：`provider: spawn` 起一个本预设子代理并只返回其最终报告。该行挂在顶层（主会话侧）；预设里的
+  `ida-scope` 会把它当外来工具再次隐藏，分析师孩子不可能再生分析师。
+
+注意：若 `~/.agents/skills/ida-assist/` 还留着旧的用户级 skill（脚本流水线版），它按优先级（用户级 400/500
+高于 bundled 600）**遮蔽**本插件的自带版本；删除或改名那份拷贝后，自带 skill 才会生效。
+
 ### 会话工具面
 
 `mcp__ida-assist__*`（IDA Assist 工具，默认**整命名空间放行**，含 `python`/`execute_command` 等宿主面工具——安全边界是 IDA 端权限卡）+ `open_in_ida` + `read` / `read_binary` / `write` / `edit` / `read_image` + `todo_write` + `ask_user_question`。其余宿主级工具（`web_search`、`ssh_*`、`mcp__playwright__*`、`bash` 等）会**从目录里隐藏**，万一仍然出现（例如某个插件在预设挂载之后才注册工具），调用会被**拒绝执行**并返回一句说明。
@@ -174,23 +196,27 @@ MCP 连接行为（超时/重连）在 wrapper 行（`ida-assist-mcp`）配置�
 - **`open_in_ida` 只做最小动作**：解析+stat 用户点名文件、spawn 配置好的 IDA（argv 直传、detached、无 shell），不做等待/轮询——等待由模型用 `list_databases` 完成，符合「工具薄、决策在模型」的分层。spawn 的 `error` 事件（`ENOENT`/`EACCES`）会被等待并报成工具错误，不再出现「显示 launched 但其实没起来」。
 - **预设作用域里的可选服务走 registry 读取**：预设行看到的 `workingDirectory`、`idaAnalystLoader` 是 profile 级的**兄弟行**提供的，而 Cordis 的属性访问只沿祖先链解析，`ctx.workingDirectory` 会直接抛 `cannot get property "workingDirectory" without inject`。所以「有就用、没有就降级」的服务一律用 `ctx.get(name)` 惰性读取（`optionalService`），必需服务才写进 `inject`。
 - **装了压缩链**：反编译结果很大，`tool-result-pruner`（8192/4096/1024）+ `compaction-basic` + `/compact` 让长分析不至于爆上下文；IDA Assist 自带 `expand_tool_result` 可翻看被裁剪的大结果。
-- **不挂 skill / subagent / plan mode**：预设越窄越可控；需要时按 `packages.md` 增行即可。
+- **预设内部不挂 skill / plan mode，委派放在预设外面**：预设本身的工具面越窄越可控；但「按需加载」走
+  playwright-loader 模式——顶层 `ida-task` 行给主会话一把固定 preset 的 `ida_task`，根行注册的 `ida-assist`
+  skill 告诉主会话何时/如何用它，IDA 的几十个工具只在子代理会话里展开。`ida-scope` 把 `ida_task` 对预设
+  内部隐藏，委派链到孩子为止。
 
 ## 验证
 
 ```bash
-node --test dsh-preset-ida-analyst/test/scope.test.mjs   # 策略/命令解析/IDA 发现/工具的单元测试
+node --test dsh-preset-ida-analyst/test/scope.test.mjs dsh-preset-ida-analyst/test/skill.test.mjs   # 策略/命令解析/skill 的单元测试
 node dsh-preset-ida-analyst/test/preflight.mjs           # 装机前自检（默认读 ~/.dsh/profiles/web）
 ```
 
-`preflight.mjs` 会依次确认：patch 是单条 insert 含 loader + preset 两行、preset id 合法、子行列表通过**注册中心自己的** `entryListProblem` 校验、loader/wrapper/scope 各行模块能从 profile 解析、`config` 通过对应包自己的 Config schema。
+`preflight.mjs` 会依次确认：patch 是单条 insert 含 loader + preset + ida-task 三行、preset id 合法、子行列表通过**注册中心自己的** `entryListProblem` 校验、所有顶层行与 wrapper/scope 各行模块能从 profile 解析、`config` 通过对应包自己的 Config schema。
 
 GUI 检查（建议做一次）：
 
 1. Plugins 页本插件详情出现设置区，改桥命令保存后连接重启（改成坏路径 → 连接报错；改回 → 恢复）。
 2. 新建会话选预设，问「你能调用哪些工具」——期望只有 IDA Assist 工具 + `open_in_ida` + `read/read_binary/write/edit/todo_write/ask_user_question`，并能说出自己的模型名。
 3. 另开一个 standard 预设会话确认**看不到** `mcp__ida-assist__*`。
-4. 端到端：给一个样本路径 → `open_in_ida` → IDA 打开 → `list_databases` 出现新库 → `use_database` → 提问 → 检查 `remember`（重开会话 `recall` 读回）、IDB 标注、`analysis-<name>.md` 台账。
+4. 同一个 standard 会话确认 skill 目录里有 `ida-assist`（正文是委派版）且工具目录里有 `ida_task`；在预设会话里确认**看不到** `ida_task`（`ida-scope` 隐藏了它）。
+5. 端到端：standard 会话给一个样本路径 → `ida_task` 委派 → 子代理 `open_in_ida` → IDA 打开 → `list_databases` 出现新库 → `use_database` → 提问 → 子代理回报结论；再在预设会话里直接检查 `remember`（重开会话 `recall` 读回）、IDB 标注、`analysis-<name>.md` 台账。
 
 ## 已知限制
 

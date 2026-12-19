@@ -1,6 +1,6 @@
 # IDA Pro analyst preset bundle, targeting Hex-Rays IDA Assist.
 #
-# Layout: TWO top-level rows.
+# Layout: THREE top-level rows.
 #
 # 1. `ida-analyst-loader` — the package's own row. It owns the bundle's two
 #    volatile settings (`launchCommand` for the IDA Assist MCP bridge,
@@ -15,6 +15,14 @@
 #    in this preset's scope only: no other preset sees them, and no manual
 #    host-plane MCP connection is needed. The wrapper reads the launch command
 #    live and restarts the bridge when the setting changes.
+#
+# 3. `ida-task` — the delegation tool the MAIN agent keeps. One
+#    `@deepseek-ai/dsh-tool-subagent` row with a fixed preset: `ida_task`
+#    spawns a child composed from the `ida-analyst` preset and nothing else.
+#    The bundled `ida-assist` skill (registered by row 1) is what tells the
+#    main agent to use it. The child never sees the tool itself — the
+#    preset's `ida-scope` row hides foreign global tools, this one included —
+#    so an analyst cannot spawn more analysts.
 #
 # Install over the MCP/plugin manager, or:
 #   dsh plugin --profile web add /absolute/path/to/dsh-preset-ida-analyst
@@ -225,3 +233,18 @@
               idaCommand: auto
               enforce: true
               hideForeignTools: true
+
+    # ── the delegation tool kept by the main agent ────────────────────────────
+    # The same plugin as dsh-playwright-loader's `browser_task`, with a
+    # different tool name and a fixed preset. `agentPreset` is the default, and
+    # `allowedAgentPresets` publishes the one-value preset choice in the tool
+    # schema. Top-level on purpose: the tool belongs to the agents OUTSIDE the
+    # preset; inside it, `ida-scope` hides it again (see row 3 above).
+    - id: ida-task
+      name: '@deepseek-ai/dsh-tool-subagent'
+      config:
+        provider: spawn
+        toolName: ida_task
+        agentPreset: ida-analyst
+        allowedAgentPresets:
+          - ida-analyst

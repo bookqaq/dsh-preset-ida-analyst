@@ -6,7 +6,8 @@
  * keeps the declaration row `active` — the diagnostic surfaces in the GUI's
  * preset picker instead. So a successful install proves very little on its own.
  * This script checks the three things that would break a mount:
- *   1. the YAML parses and the inserted row is shaped as the Loader expects;
+ *   1. the YAML parses and the three inserted rows are shaped as the Loader
+ *      expects (loader root, preset declaration, delegation tool);
  *   2. the child entry list passes the registry's own validator;
  *   3. every child module resolves from the profile, and its `config` passes the
  *      package's own schemastery `Config` schema.
@@ -143,7 +144,7 @@ const patch = YAML.parse(readFileSync(join(bundleDir, 'cordis.patch.yml'), 'utf8
 check(Array.isArray(patch) && patch.length === 1, 'patch is a one-entry list')
 
 const layer = patch[0]
-check(Array.isArray(layer?.insert) && layer.insert.length === 2, 'patch inserts exactly two rows (loader + preset)')
+check(Array.isArray(layer?.insert) && layer.insert.length === 3, 'patch inserts exactly three rows (loader + preset + delegation tool)')
 
 const loaderRow = layer?.insert?.find(row => row?.name === '@bookqaq/dsh-ida-analyst-preset')
 check(loaderRow?.id === 'ida-analyst-loader', `loader row id is ida-analyst-loader (got ${String(loaderRow?.id)})`)
@@ -177,9 +178,14 @@ function flatten(rows, at = '') {
 // ── 3. every named module loads and its config validates ────────────────────
 
 let scopeRow
-// The loader row first (it owns the settings and the service), then every row
-// mounted inside the preset — including the preset-scoped MCP wrapper.
-for (const { label, child } of [{ label: loaderRow?.id ?? 'loader', child: loaderRow }, ...flatten(config?.plugins)]) {
+// Every top-level row (the loader root owns the settings, service and skill;
+// the delegation tool row mounts dsh-tool-subagent), then every row mounted
+// inside the preset — including the preset-scoped MCP wrapper. The preset
+// declaration row itself is skipped here: its `config` is validated as the
+// child list below, not as a plugin config again.
+const presetRow = layer?.insert?.find((entry) => entry?.name === '@deepseek-ai/dsh-agent-preset')
+const topRows = (Array.isArray(layer?.insert) ? layer.insert : []).filter((entry) => entry !== presetRow)
+for (const { label, child } of [...topRows.map((entry) => ({ label: entry?.id ?? entry?.name, child: entry })), ...flatten(config?.plugins)]) {
   const moduleName = child?.name
   if (typeof moduleName !== 'string' || moduleName.length === 0) {
     failures.push(`child ${label} names no module`)

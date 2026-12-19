@@ -1,8 +1,8 @@
 {
   "name": "@bookqaq/dsh-ida-analyst-preset",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "private": false,
-  "description": "IDA Pro analyst agent preset: a persona, a confined tool surface and context management for reverse engineering an IDA database through the IDA Assist MCP server, with a preset-scoped bridge connection, a Plugins-page settings form, and an open_in_ida launch tool.",
+  "description": "IDA Pro analyst agent preset: a persona, a confined tool surface and context management for reverse engineering an IDA database through the IDA Assist MCP server, with a preset-scoped bridge connection, a Plugins-page settings form, an open_in_ida launch tool, a bundled ida-assist skill, and an ida_task delegation tool that runs analysis in a child agent.",
   "type": "module",
   "exports": {
     ".": "./lib/index.js",
@@ -11,7 +11,7 @@
     "./scope": "./scope.mjs"
   },
   "scripts": {
-    "test": "node --test test/scope.test.mjs",
+    "test": "node --test test/scope.test.mjs test/skill.test.mjs",
     "preflight": "node test/preflight.mjs"
   },
   "files": [
@@ -21,6 +21,8 @@
     "lib/mcp.mjs",
     "lib/client.js",
     "lib/launch.mjs",
+    "lib/skill-provider.mjs",
+    "skills/ida-assist/SKILL.md",
     "README.md"
   ],
   "peerDependencies": {
